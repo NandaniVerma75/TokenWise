@@ -1,0 +1,1 @@
+{"extends":"./tsconfig.json","compilerOptions":{"noEmit":false,"outDir":"dist-server","rootDir":"."},"include":["server/**/*.ts","src/catalog.ts","src/engine.ts","src/schema.ts"]}

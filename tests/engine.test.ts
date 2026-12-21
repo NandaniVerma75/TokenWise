@@ -1,0 +1,16 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {baseCost,modelCost,optimize,optimizeLine,COMMIT_DISCOUNT} from '../src/engine.js';
+import {getModel} from '../src/catalog.js';
+import {defaultLine} from '../src/schema.js';
+const close=(a:number,b:number)=>assert.ok(Math.abs(a-b)<1e-7,`${a} != ${b}`);
+test('standard text list price',()=>{const l={...defaultLine,requests:1000,inputTokens:2000,outputTokens:1000};close(baseCost(l,getModel('gpt-6.3-astra')!),56);});
+test('cache has minimum prefix and 90% hit with writes',()=>{const m=getModel('gpt-6.3-astra')!,l={...defaultLine,requests:1000,inputTokens:10000,outputTokens:1000,prefixPercent:50,batchPercent:0};const c=modelCost(l,m);close(c.raw,120);close(c.cached,1000*(5000*8+5000*(.9*.4+.1*10)+1000*40)/1e6);close(modelCost({...l,inputTokens:1000},m).raw,modelCost({...l,inputTokens:1000},m).cached);});
+test('batch applies only eligible requests after cache',()=>{const m=getModel('gpt-6.3-astra')!,l={...defaultLine,requests:1000,inputTokens:10000,outputTokens:1000,prefixPercent:50,batchPercent:50};const c=modelCost(l,m);close(c.batched,c.cached*.75);});
+test('Groq batch does not stack cache discount',()=>{const m=getModel('openai/gpt-oss-120b')!,l={...defaultLine,requests:1000,inputTokens:10000,outputTokens:1000,prefixPercent:50,batchPercent:100};const c=modelCost(l,m);close(c.batched,Math.min(c.raw*.5,c.cached));});
+test('lever sum proves no double counting',()=>{const r=optimize([{...defaultLine,requests:1000000,inputTokens:12000,prefixPercent:80,batchPercent:80},{...defaultLine,quality:'frontier'}]);close(Object.values(r.levers).reduce((a,b)=>a+b,0),r.current-r.optimized);close(r.annual,r.savings*12);close(r.withCommit,r.optimized*(1-COMMIT_DISCOUNT));close(r.annualWithCommit,12*(r.current-r.withCommit));});
+test('frontier excludes lower-tier models and routing',()=>{const row=optimizeLine({...defaultLine,quality:'frontier',task:'agentic'});assert.notEqual(row.kind,'routing');assert.ok(row.options.every(o=>o.tier==='Frontier'));});
+test('unsupported batch/cache does not fabricate savings',()=>{const m=getModel('deepseek-flash')!,l={...defaultLine,prefixPercent:0,batchPercent:100};const c=modelCost(l,m);close(c.raw,c.batched);});
+test('keep cheapest baseline and avoid negative savings',()=>{const r=optimize([{...defaultLine,model:'ministral-3b',quality:'cheapest',task:'classification',prefixPercent:0,batchPercent:0}]);close(r.current,r.optimized);close(r.savings,0);});
+test('report multi-line totals equal individual sums',()=>{const r=optimize([defaultLine,{...defaultLine,model:'claude-sonnet-5-5',requests:3}]);close(r.current,r.lines.reduce((s,l)=>s+l.baseline,0));close(r.optimized,r.lines.reduce((s,l)=>s+l.optimized,0));});
+test('routing alternative is non-additive and preserves 70% current',()=>{const row=optimizeLine({...defaultLine,model:'gpt-6.3-astra',task:'chat',quality:'balanced'});assert.equal(row.routingAlternative?.split,.3);assert.ok(row.levers.downgrade===0||row.levers.routing===0);});
